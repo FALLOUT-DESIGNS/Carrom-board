@@ -649,3 +649,665 @@
 
     function returnCoinToCenter(type) {
   
+        let angle = 0;
+      let dist = 0;
+      for (let i = 0; i < 80; i++) {
+        const x = CENTER + Math.cos(angle) * dist;
+        const y = CENTER + Math.sin(angle) * dist;
+        let ok = true;
+        for (const c of coins) {
+          if (c.alive && Math.hypot(x - c.x, y - c.y) < DISC_RADIUS * 2.15) { ok = false; break; }
+        }
+        if (ok) {
+          coins.push(createDisc(x, y, type));
+          return;
+        }
+        angle += 0.85;
+        dist += 2.2;
+      }
+      coins.push(createDisc(CENTER, CENTER, type));
+    }
+
+    function resolveCollisions() {
+      const all = [...coins.filter(c => c.alive)];
+      if (striker && striker.alive) all.push(striker);
+
+      for (let i = 0; i < all.length; i++) {
+        const a = all[i];
+        if (a.x - a.r < INNER_MIN) { a.x = INNER_MIN + a.r; a.vx = Math.abs(a.vx) * WALL_RESTITUTION; playClick(Math.abs(a.vx) * 0.03, 300); }
+        if (a.x + a.r > INNER_MAX) { a.x = INNER_MAX - a.r; a.vx = -Math.abs(a.vx) * WALL_RESTITUTION; playClick(Math.abs(a.vx) * 0.03, 300); }
+        if (a.y - a.r < INNER_MIN) { a.y = INNER_MIN + a.r; a.vy = Math.abs(a.vy) * WALL_RESTITUTION; playClick(Math.abs(a.vy) * 0.03, 300); }
+        if (a.y + a.r > INNER_MAX) { a.y = INNER_MAX - a.r; a.vy = -Math.abs(a.vy) * WALL_RESTITUTION; playClick(Math.abs(a.vy) * 0.03, 300); }
+
+        for (let j = i + 1; j < all.length; j++) {
+          const b = all[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy);
+          const minDist = a.r + b.r;
+          if (dist < minDist && dist > 0.0001) {
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const overlap = minDist - dist;
+            const totalMass = a.mass + b.mass;
+            a.x -= nx * overlap * (b.mass / totalMass);
+            a.y -= ny * overlap * (b.mass / totalMass);
+            b.x += nx * overlap * (a.mass / totalMass);
+            b.y += ny * overlap * (a.mass / totalMass);
+
+            const rvx = b.vx - a.vx;
+            const rvy = b.vy - a.vy;
+            const velAlongNormal = rvx * nx + rvy * ny;
+            if (velAlongNormal < 0) {
+              const impulse = -(1 + RESTITUTION) * velAlongNormal / (1 / a.mass + 1 / b.mass);
+              a.vx -= (impulse / a.mass) * nx;
+              a.vy -= (impulse / a.mass) * ny;
+              b.vx += (impulse / b.mass) * nx;
+              b.vy += (impulse / b.mass) * ny;
+              const impact = Math.abs(velAlongNormal);
+              if (impact > 0.8) playClick(Math.min(0.5, impact * 0.04), 560 + impact * 18);
+            }
+          }
+        }
+      }
+    }
+
+    function checkPockets() {
+      const checkBody = (b) => {
+        if (!b.alive) return;
+        for (const p of POCKETS) {
+          const dist = Math.hypot(b.x - p.x, b.y - p.y);
+          if (dist < POCKET_RADIUS + 8 && dist > POCKET_RADIUS * 0.6) {
+            b.vx += (p.x - b.x) * 0.04;
+            b.vy += (p.y - b.y) * 0.04;
+          }
+          if (dist < POCKET_RADIUS - 2) {
+            b.alive = false;
+            b.vx = 0; b.vy = 0;
+            playPocket();
+            const color = b.type === 'white' ? '#fff3d6' : b.type === 'black' ? '#888' : b.type === 'queen' ? '#ff4d6d' : '#7cc6fe';
+            spawnParticles(p.x, p.y, color, 16);
+            const fx = p.x < CENTER ? p.x + 55 : p.x - 55;
+            const fy = p.y < CENTER ? p.y + 45 : p.y - 35;
+
+            if (b.type === 'striker') {
+              strikerPocketed = true;
+              spawnFloatText(fx, fy, ruleMode === 'freestyle' ? 'FOUL -10' : 'FOUL!', '#ff6b6b');
+            } else {
+              pocketedThisTurn.push(b.type);
+              if (ruleMode === 'freestyle') {
+                const pts = b.type === 'white' ? '+20' : b.type === 'black' ? '+10' : 'QUEEN!';
+                spawnFloatText(fx, fy, pts, b.type === 'queen' ? '#ff758f' : '#ffe58f');
+              } else if (b.type === 'queen') {
+                spawnFloatText(fx, fy, 'QUEEN!', '#ff758f');
+              }
+            }
+            break;
+          }
+        }
+      };
+      for (const c of coins) checkBody(c);
+      if (striker) checkBody(striker);
+    }
+
+    function allStopped() {
+      const thresh = 0.08;
+      if (striker && striker.alive && (Math.abs(striker.vx) > thresh || Math.abs(striker.vy) > thresh)) return false;
+      for (const c of coins) {
+        if (c.alive && (Math.abs(c.vx) > thresh || Math.abs(c.vy) > thresh)) return false;
+      }
+      return true;
+    }
+
+    function finishGame(title, sub) {
+      state = 'gameover';
+      winnerTitle.textContent = title;
+      winnerSub.textContent = sub;
+      gameoverOverlay.classList.remove('hidden');
+      updateHUD();
+    }
+
+    function endTurn() {
+      const queenPocketed = pocketedThisTurn.includes('queen');
+      const nonQueenPocketed = pocketedThisTurn.filter(t => t !== 'queen');
+      let retainTurn = false;
+
+      if (ruleMode === 'freestyle') {
+        if (strikerPocketed) {
+          for (const t of pocketedThisTurn) returnCoinToCenter(t);
+          if (queenPendingPlayer === currentPlayer) {
+            returnCoinToCenter('queen');
+            queenPendingPlayer = 0;
+          }
+          if (currentPlayer === 1) p1Score = Math.max(0, p1Score - 10);
+          else p2Score = Math.max(0, p2Score - 10);
+          retainTurn = false;
+        } else {
+          let earned = 0;
+          for (const t of nonQueenPocketed) earned += (t === 'white' ? 20 : 10);
+
+          const remainingNonQueen = coins.filter(c => c.alive && c.type !== 'queen').length;
+          if (queenPocketed) {
+            if (nonQueenPocketed.length > 0 || remainingNonQueen === 0) {
+              queenOwner = currentPlayer;
+              queenPendingPlayer = 0;
+              earned += 50;
+              spawnFloatText(CENTER, CENTER - 30, 'QUEEN COVERED +50!', '#ff758f');
+            } else {
+              queenPendingPlayer = currentPlayer;
+            }
+          } else if (queenPendingPlayer === currentPlayer) {
+            if (nonQueenPocketed.length > 0) {
+              queenOwner = currentPlayer;
+              queenPendingPlayer = 0;
+              earned += 50;
+              spawnFloatText(CENTER, CENTER - 30, 'QUEEN COVERED +50!', '#ff758f');
+            } else {
+              returnCoinToCenter('queen');
+              queenPendingPlayer = 0;
+              spawnFloatText(CENTER, CENTER - 30, 'QUEEN RETURNED', '#ffaa80');
+            }
+          }
+
+          if (currentPlayer === 1) p1Score += earned;
+          else p2Score += earned;
+
+          if (pocketedThisTurn.length > 0) retainTurn = true;
+        }
+
+        const anyAlive = coins.some(c => c.alive);
+        if (p1Score >= FREESTYLE_TARGET || p2Score >= FREESTYLE_TARGET || !anyAlive) {
+          if (p1Score === p2Score) {
+            finishGame("It's a Draw!", `Final Score — P1: ${p1Score} | ${vsAI ? 'AI' : 'P2'}: ${p2Score}`);
+          } else {
+            const p1Won = p1Score > p2Score;
+            finishGame(
+              p1Won ? 'Player 1 Wins!' : (vsAI ? 'AI Wins!' : 'Player 2 Wins!'),
+              `Freestyle Score — P1: ${p1Score} | ${vsAI ? 'AI' : 'P2'}: ${p2Score}`
+            );
+          }
+          return;
+        }
+      } else {
+        const ownColor = currentPlayer === 1 ? 'white' : 'black';
+        const ownPocketed = pocketedThisTurn.filter(t => t === ownColor).length;
+        const whitePocketed = pocketedThisTurn.filter(t => t === 'white').length;
+        const blackPocketed = pocketedThisTurn.filter(t => t === 'black').length;
+
+        if (ruleMode === 'classic') {
+          const ownLeft = coins.filter(c => c.alive && c.type === ownColor).length;
+          if (queenPocketed) {
+            if (strikerPocketed) {
+              returnCoinToCenter('queen');
+              queenPendingPlayer = 0;
+            } else if (ownPocketed > 0 || ownLeft === 0) {
+              queenOwner = currentPlayer;
+              queenPendingPlayer = 0;
+              spawnFloatText(CENTER, CENTER - 30, 'QUEEN COVERED (+3)!', '#ff758f');
+            } else {
+              queenPendingPlayer = currentPlayer;
+            }
+          } else if (queenPendingPlayer === currentPlayer) {
+            if (ownPocketed > 0 && !strikerPocketed) {
+              queenOwner = currentPlayer;
+              queenPendingPlayer = 0;
+              spawnFloatText(CENTER, CENTER - 30, 'QUEEN COVERED (+3)!', '#ff758f');
+            } else {
+              returnCoinToCenter('queen');
+              queenPendingPlayer = 0;
+              spawnFloatText(CENTER, CENTER - 30, 'QUEEN RETURNED', '#ffaa80');
+            }
+          }
+        }
+
+        if (strikerPocketed) {
+          for (let i = 0; i < ownPocketed; i++) returnCoinToCenter(ownColor);
+          if (currentPlayer === 1 && p1Score > 0) {
+            p1Score--;
+            returnCoinToCenter('white');
+          } else if (currentPlayer === 2 && p2Score > 0) {
+            p2Score--;
+            returnCoinToCenter('black');
+          }
+          if (currentPlayer === 1) p2Score += blackPocketed;
+          else p1Score += whitePocketed;
+          retainTurn = false;
+        } else {
+          p1Score += whitePocketed;
+          p2Score += blackPocketed;
+          if (ownPocketed > 0 || (queenPocketed && ruleMode === 'classic')) retainTurn = true;
+        }
+
+        const whiteLeft = coins.filter(c => c.alive && c.type === 'white').length;
+        const blackLeft = coins.filter(c => c.alive && c.type === 'black').length;
+
+        if (whiteLeft === 0 || blackLeft === 0) {
+          let finalP1 = p1Score + (ruleMode === 'classic' && queenOwner === 1 ? 3 : 0);
+          let finalP2 = p2Score + (ruleMode === 'classic' && queenOwner === 2 ? 3 : 0);
+          const p1Won = whiteLeft === 0 && (blackLeft > 0 || finalP1 >= finalP2);
+          finishGame(
+            p1Won ? 'Player 1 Wins!' : (vsAI ? 'AI Wins!' : 'Player 2 Wins!'),
+            `${MODE_INFO[ruleMode].name} — White: ${finalP1} | Black: ${finalP2}`
+          );
+          return;
+        }
+      }
+
+      if (!retainTurn) currentPlayer = currentPlayer === 1 ? 2 : 1;
+      placeStrikerForTurn();
+      state = 'aiming';
+      updateHUD();
+
+      if (vsAI && currentPlayer === 2) {
+        state = 'ai_thinking';
+        updateHUD();
+        aiTimer = setTimeout(doAIShot, 850);
+      }
+    }
+
+    function doAIShot() {
+      if (state !== 'ai_thinking') return;
+      let targets;
+      if (ruleMode === 'freestyle') {
+        targets = coins.filter(c => c.alive);
+      } else if (ruleMode === 'classic') {
+        targets = coins.filter(c => c.alive && (c.type === 'black' || (c.type === 'queen' && queenPendingPlayer === 0)));
+      } else {
+        targets = coins.filter(c => c.alive && c.type === 'black');
+      }
+
+      if (targets.length === 0) { state = 'aiming'; return; }
+
+      let bestShot = null;
+      let bestScore = -Infinity;
+
+      for (let i = 0; i < 7; i++) {
+        const sx = BASELINE_MIN_X + (i / 6) * (BASELINE_MAX_X - BASELINE_MIN_X);
+        const sy = BASELINE_P2_Y;
+        if (isStrikerOverlapping(sx, sy)) continue;
+
+        for (const t of targets) {
+          const typeBonus = ruleMode === 'freestyle'
+            ? (t.type === 'queen' ? 35 : t.type === 'white' ? 18 : 6)
+            : (t.type === 'queen' ? 14 : 0);
+
+          for (const p of POCKETS) {
+            const tx = p.x - t.x;
+            const ty = p.y - t.y;
+            const td = Math.hypot(tx, ty);
+            if (td < 1) continue;
+            const nx = tx / td, ny = ty / td;
+            const impactX = t.x - nx * (DISC_RADIUS + STRIKER_RADIUS);
+            const impactY = t.y - ny * (DISC_RADIUS + STRIKER_RADIUS);
+            const shotX = impactX - sx;
+            const shotY = impactY - sy;
+            const sd = Math.hypot(shotX, shotY);
+            if (sd < 20) continue;
+            const align = (shotX / sd) * nx + (shotY / sd) * ny;
+            const score = align * 100 + typeBonus - sd * 0.12 - td * 0.08 + Math.random() * 7;
+            if (align > 0.25 && score > bestScore) {
+              bestScore = score;
+              bestShot = { sx, sy, vx: shotX / sd, vy: shotY / sd, power: Math.min(MAX_POWER, 13 + td * 0.025) };
+            }
+          }
+        }
+      }
+
+      if (!bestShot) {
+        const t = targets[Math.floor(Math.random() * targets.length)];
+        const sx = CENTER + (Math.random() - 0.5) * 160;
+        const dx = t.x - sx, dy = t.y - BASELINE_P2_Y;
+        const d = Math.hypot(dx, dy) || 1;
+        bestShot = { sx, sy: BASELINE_P2_Y, vx: dx / d, vy: dy / d, power: 16 };
+      }
+
+      striker.x = bestShot.sx;
+      striker.y = bestShot.sy;
+      striker.vx = bestShot.vx * bestShot.power;
+      striker.vy = bestShot.vy * bestShot.power;
+      pocketedThisTurn = [];
+      strikerPocketed = false;
+      state = 'shooting';
+      playClick(0.35, 420);
+    }
+
+    function updateHUD() {
+      modeBadge.textContent = MODE_INFO[ruleMode].name;
+      p2Label.textContent = vsAI ? 'AI BOT' : 'PLAYER 2';
+
+      if (ruleMode === 'freestyle') {
+        p1Badge.className = 'disc-badge free-p1';
+        p2Badge.className = 'disc-badge free-p2';
+        p1ScoreEl.textContent = `${p1Score} / ${FREESTYLE_TARGET}`;
+        p2ScoreEl.textContent = `${p2Score} / ${FREESTYLE_TARGET}`;
+      } else {
+        p1Badge.className = 'disc-badge white';
+        p2Badge.className = 'disc-badge black';
+        const q1 = (ruleMode === 'classic' && queenOwner === 1) ? ' +Q' : '';
+        const q2 = (ruleMode === 'classic' && queenOwner === 2) ? ' +Q' : '';
+        p1ScoreEl.textContent = `${p1Score} / 9${q1}`;
+        p2ScoreEl.textContent = `${p2Score} / 9${q2}`;
+      }
+
+      p1Card.classList.toggle('active', currentPlayer === 1);
+      p2Card.classList.toggle('active', currentPlayer === 2);
+      slider.disabled = (vsAI && currentPlayer === 2) || state !== 'aiming';
+
+      if (state === 'ai_thinking') {
+        statusMsg.textContent = 'AI Thinking...';
+      } else if (queenPendingPlayer === currentPlayer && (ruleMode === 'classic' || ruleMode === 'freestyle')) {
+        statusMsg.textContent = 'Cover the Queen!';
+      } else if (ruleMode === 'freestyle') {
+        statusMsg.textContent = currentPlayer === 1 ? "P1's Turn" : (vsAI ? "AI's Turn" : "P2's Turn");
+      } else {
+        statusMsg.textContent = currentPlayer === 1 ? "White's Turn" : (vsAI ? "Black (AI)" : "Black's Turn");
+      }
+    }
+
+    function drawBoard() {
+      ctx.fillStyle = '#3b2013';
+      ctx.fillRect(0, 0, SIZE, SIZE);
+      const frameGrad = ctx.createLinearGradient(0, 0, SIZE, SIZE);
+      frameGrad.addColorStop(0, '#5d3420');
+      frameGrad.addColorStop(0.5, '#3b2013');
+      frameGrad.addColorStop(1, '#26120a');
+      ctx.fillStyle = frameGrad;
+      ctx.fillRect(6, 6, SIZE - 12, SIZE - 12);
+
+      ctx.strokeStyle = '#c89b5e';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(4, 4, SIZE - 8, SIZE - 8);
+
+      const surfGrad = ctx.createRadialGradient(CENTER, CENTER, 40, CENTER, CENTER, 340);
+      surfGrad.addColorStop(0, '#f6e3c1');
+      surfGrad.addColorStop(0.75, '#e8cfa4');
+      surfGrad.addColorStop(1, '#d3b27e');
+      ctx.fillStyle = surfGrad;
+      ctx.fillRect(INNER_MIN, INNER_MIN, INNER_MAX - INNER_MIN, INNER_MAX - INNER_MIN);
+
+      ctx.strokeStyle = 'rgba(40, 20, 10, 0.35)';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(INNER_MIN + 3, INNER_MIN + 3, INNER_MAX - INNER_MIN - 6, INNER_MAX - INNER_MIN - 6);
+
+      ctx.strokeStyle = '#8d2b24';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(CENTER, CENTER, 74, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#2d1e15';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(CENTER, CENTER, 66, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#a8332a';
+      ctx.beginPath();
+      ctx.arc(CENTER, CENTER, 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#2d1e15';
+      ctx.lineWidth = 1.5;
+      const arrowOffsets = [[1, 1], [-1, 1], [1, -1], [-1, -1]];
+      for (const [dx, dy] of arrowOffsets) {
+        const sx = CENTER + dx * 65;
+        const sy = CENTER + dy * 65;
+        const ex = dx > 0 ? INNER_MAX - 58 : INNER_MIN + 58;
+        const ey = dy > 0 ? INNER_MAX - 58 : INNER_MIN + 58;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      }
+
+      const drawBaseline = (y) => {
+        ctx.strokeStyle = '#2d1e15';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(BASELINE_MIN_X, y - 16);
+        ctx.lineTo(BASELINE_MAX_X, y - 16);
+        ctx.moveTo(BASELINE_MIN_X, y + 16);
+        ctx.lineTo(BASELINE_MAX_X, y + 16);
+        ctx.stroke();
+
+        for (const bx of [BASELINE_MIN_X, BASELINE_MAX_X]) {
+          ctx.fillStyle = '#a8332a';
+          ctx.beginPath();
+          ctx.arc(bx, y, 16, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#2d1e15';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      };
+      drawBaseline(BASELINE_P1_Y);
+      drawBaseline(BASELINE_P2_Y);
+
+      for (const p of POCKETS) {
+        const pg = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, POCKET_RADIUS);
+        pg.addColorStop(0, '#000');
+        pg.addColorStop(0.85, '#120a06');
+        pg.addColorStop(1, '#3d2214');
+        ctx.fillStyle = pg;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, POCKET_RADIUS, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawDisc(d) {
+      if (!d.alive) return;
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetX = 2;
+      ctx.shadowOffsetY = 3;
+
+      const grad = ctx.createRadialGradient(d.x - d.r * 0.3, d.y - d.r * 0.3, d.r * 0.1, d.x, d.y, d.r);
+      if (d.type === 'white') {
+        grad.addColorStop(0, '#fffdf7');
+        grad.addColorStop(0.7, '#ead8b8');
+        grad.addColorStop(1, '#bfa47c');
+      } else if (d.type === 'black') {
+        grad.addColorStop(0, '#5a5a5a');
+        grad.addColorStop(0.6, '#262626');
+        grad.addColorStop(1, '#0d0d0d');
+      } else if (d.type === 'queen') {
+        grad.addColorStop(0, '#ff758f');
+        grad.addColorStop(0.65, '#c9184a');
+        grad.addColorStop(1, '#720926');
+      } else {
+        grad.addColorStop(0, '#eef8ff');
+        grad.addColorStop(0.6, '#6cb4ee');
+        grad.addColorStop(1, '#1e4e8c');
+      }
+
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = d.type === 'white' ? 'rgba(130,100,60,0.5)' : 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r * 0.72, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r * 0.38, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawAimGuide() {
+      if (!isDragging || !dragStart || !dragCurr) return;
+      const dx = dragStart.x - dragCurr.x;
+      const dy = dragStart.y - dragCurr.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 10) return;
+
+      const clamped = Math.min(dist, MAX_DRAG);
+      const nx = dx / dist, ny = dy / dist;
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.moveTo(striker.x, striker.y);
+      ctx.lineTo(striker.x + nx * (clamped * 2.1), striker.y + ny * (clamped * 2.1));
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const pct = clamped / MAX_DRAG;
+      ctx.strokeStyle = pct > 0.75 ? '#ff4d4d' : pct > 0.45 ? '#ffcc00' : '#4dff88';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(striker.x, striker.y, STRIKER_RADIUS + 8 + pct * 14, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function updateEffects() {
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= 0.035;
+        if (p.life <= 0) particparticles.splice(i, 1);
+      }
+      for (let i = floatTexts.length - 1; i >= 0; i--) {
+        const f = floatTexts[i];
+        f.y -= 1.1;
+        f.life -= 0.018;
+        if (f.life <= 0) floatTexts.splice(i, 1);
+      }
+    }
+
+    function drawEffects() {
+      for (const p of particles) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      for (const f of floatTexts) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, f.life);
+        ctx.font = 'bold 22px Segoe UI, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+        ctx.lineWidth = 4;
+        ctx.strokeText(f.text, f.x, f.y);
+        ctx.fillStyle = f.color;
+        ctx.fillText(f.text, f.x, f.y);
+        ctx.restore();
+      }
+    }
+
+    function loop() {
+      if (state === 'shooting') {
+        for (let s = 0; s < SUBSTEPS; s++) {
+          const bodies = [...coins.filter(c => c.alive)];
+          if (striker && striker.alive) bodies.push(striker);
+          for (const b of bodies) {
+            b.x += b.vx / SUBSTEPS;
+            b.y += b.vy / SUBSTEPS;
+          }
+          resolveCollisions();
+          checkPockets();
+        }
+        const bodies = [...coins.filter(c => c.alive)];
+        if (striker && striker.alive) bodies.push(striker);
+        for (const b of bodies) {
+          b.vx *= FRICTION;
+          b.vy *= FRICTION;
+          if (Math.abs(b.vx) < 0.04) b.vx = 0;
+          if (Math.abs(b.vy) < 0.04) b.vy = 0;
+        }
+        if (allStopped()) endTurn();
+      }
+
+      updateEffects();
+      drawBoard();
+      for (const c of coins) drawDisc(c);
+      if (striker) drawDisc(striker);
+      drawAimGuide();
+      drawEffects();
+
+      requestAnimationFrame(loop);
+    }
+
+    document.querySelectorAll('.mode-pill').forEach(pill => {
+      pill.addEventListener('click', () => {
+        document.querySelectorAll('.mode-pill').forEach(p => p.classList.remove('active'));
+        pill.classList.add('active');
+        ruleMode = pill.dataset.rule;
+        ruleDesc.innerHTML = MODE_INFO[ruleMode].desc;
+      });
+    });
+
+    document.getElementById('btn-vs-ai').addEventListener('click', () => {
+      vsAI = true;
+      menuOverlay.classList.add('hidden');
+      gameoverOverlay.classList.add('hidden');
+      setupBoard();
+      state = 'aiming';
+      updateHUD();
+    });
+
+    document.getElementById('btn-vs-p2').addEventListener('click', () => {
+      vsAI = false;
+      menuOverlay.classList.add('hidden');
+      gameoverOverlay.classList.add('hidden');
+      setupBoard();
+      state = 'aiming';
+      updateHUD();
+    });
+
+    document.getElementById('btn-rematch').addEventListener('click', () => {
+      gameoverOverlay.classList.add('hidden');
+      setupBoard();
+      state = 'aiming';
+      updateHUD();
+    });
+
+    document.getElementById('btn-menu').addEventListener('click', () => {
+      gameoverOverlay.classList.add('hidden');
+      menuOverlay.classList.remove('hidden');
+      state = 'menu';
+    });
+
+    document.getElementById('btn-open-menu').addEventListener('click', () => {
+      menuOverlay.classList.remove('hidden');
+      state = 'menu';
+    });
+
+    document.getElementById('btn-restart').addEventListener('click', () => {
+      if (state === 'menu') return;
+      gameoverOverlay.classList.add('hidden');
+      setupBoard();
+      state = 'aiming';
+      updateHUD();
+    });
+
+    btnSound.addEventListener('click', () => {
+      soundEnabled = !soundEnabled;
+      btnSound.textContent = `Sound: ${soundEnabled ? 'On' : 'Off'}`;
+    });
+
+    setupBoard();
+    loop();
+  </script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js');
+    }
+  </script>
+</body>
+</html>
+
