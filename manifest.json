@@ -1,0 +1,9 @@
+{
+  "name": "Carrom Board",
+  "short_name": "Carrom",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#2d1d14",
+  "theme_color": "#3b2013",
+  "orientation": "portrait"
+}
